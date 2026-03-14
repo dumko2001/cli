@@ -131,6 +131,17 @@ async fn run() -> Result<(), GwsError> {
         return generate_skills::handle_generate_skills(&gen_args).await;
     }
 
+    // Handle the `completion` command
+    if first_arg == "completion" {
+        if args.len() < 3 {
+            return Err(GwsError::Validation(
+                "Usage: gws completion <bash|zsh|fish|powershell|elvish>".to_string(),
+            ));
+        }
+        let shell = &args[2];
+        return handle_completion_command(shell);
+    }
+
     // Handle the `auth` command
     if first_arg == "auth" {
         let auth_args: Vec<String> = args.iter().skip(2).cloned().collect();
@@ -412,6 +423,77 @@ fn resolve_method_from_matches<'a>(
         "Method '{method_name}' not found on resource. Available methods: {:?}",
         current_resource.methods.keys().collect::<Vec<_>>()
     )))
+}
+
+fn handle_completion_command(shell: &str) -> Result<(), GwsError> {
+    use clap_complete::Shell;
+
+    let shell = match shell.to_lowercase().as_str() {
+        "bash" => Shell::Bash,
+        "zsh" => Shell::Zsh,
+        "fish" => Shell::Fish,
+        "powershell" => Shell::PowerShell,
+        "elvish" => Shell::Elvish,
+        other => {
+            return Err(GwsError::Validation(format!(
+                "Unsupported shell: '{other}'. Supported: bash, zsh, fish, powershell, elvish"
+            )))
+        }
+    };
+
+    let mut cmd = build_static_cli();
+    let name = "gws";
+    clap_complete::generate(shell, &mut cmd, name, &mut std::io::stdout());
+    Ok(())
+}
+
+fn build_static_cli() -> clap::Command {
+    use clap::{Arg, Command};
+
+    let mut cmd = Command::new("gws")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Google Workspace CLI")
+        .subcommand(
+            Command::new("auth")
+                .about("Manage authentication")
+                .subcommand(Command::new("login").about("Log in and save credentials"))
+                .subcommand(Command::new("logout").about("Log out and clear credentials"))
+                .subcommand(Command::new("setup").about("Run guided setup for GCP project"))
+                .subcommand(Command::new("status").about("Show current auth status"))
+                .subcommand(Command::new("export").about("Export credentials to stdout")),
+        )
+        .subcommand(
+            Command::new("schema")
+                .about("Introspect API method schemas")
+                .arg(Arg::new("path").required(true).help("API path (e.g. drive.files.list)"))
+                .arg(Arg::new("resolve-refs").long("resolve-refs").action(clap::ArgAction::SetTrue)),
+        )
+        .subcommand(
+            Command::new("generate-skills")
+                .about("Generate SKILL.md files for AI agents")
+                .arg(Arg::new("output-dir").long("output-dir").num_args(1)),
+        )
+        .subcommand(
+            Command::new("completion")
+                .about("Generate shell completion scripts")
+                .arg(
+                    Arg::new("shell")
+                        .required(true)
+                        .value_parser(["bash", "zsh", "fish", "powershell", "elvish"]),
+                ),
+        );
+
+    // Add service aliases as subcommands so they show up in top-level completion
+    for entry in services::SERVICES {
+        for alias in entry.aliases {
+            if cmd.get_subcommands().any(|s| s.get_name() == *alias) {
+                continue;
+            }
+            cmd = cmd.subcommand(Command::new(*alias).about(entry.description));
+        }
+    }
+
+    cmd
 }
 
 fn print_usage() {
