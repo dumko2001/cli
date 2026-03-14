@@ -48,7 +48,7 @@ pub(super) async fn handle_forward(
     };
     let raw = create_forward_raw_message(&envelope, &original);
 
-    super::send_raw_email(
+    super::send_or_draft_raw_email(
         doc,
         matches,
         &raw,

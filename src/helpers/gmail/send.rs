@@ -17,7 +17,7 @@ pub(super) async fn handle_send(
     }
     .build(&config.body);
 
-    super::send_raw_email(doc, matches, &raw, None, None).await
+    super::send_or_draft_raw_email(doc, matches, &raw, None, None).await
 }
 
 pub(super) struct SendConfig {

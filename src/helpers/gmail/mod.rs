@@ -600,7 +600,6 @@ pub(super) fn parse_optional_trimmed(matches: &ArgMatches, name: &str) -> Option
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
-
 pub(super) fn resolve_send_method(
     doc: &crate::discovery::RestDescription,
 ) -> Result<&crate::discovery::RestMethod, GwsError> {
@@ -618,37 +617,61 @@ pub(super) fn resolve_send_method(
         .ok_or_else(|| GwsError::Discovery("Method 'users.messages.send' not found".to_string()))
 }
 
-/// Build the JSON request body for `users.messages.send`, base64-encoding
-/// the raw RFC 2822 message and optionally including a threadId.
-pub(super) fn build_raw_send_body(raw_message: &str, thread_id: Option<&str>) -> Value {
-    let mut body =
+pub(super) fn resolve_draft_create_method(
+    doc: &crate::discovery::RestDescription,
+) -> Result<&crate::discovery::RestMethod, GwsError> {
+    let users_res = doc
+        .resources
+        .get("users")
+        .ok_or_else(|| GwsError::Discovery("Resource 'users' not found".to_string()))?;
+    let drafts_res = users_res
+        .resources
+        .get("drafts")
+        .ok_or_else(|| GwsError::Discovery("Resource 'users.drafts' not found".to_string()))?;
+    drafts_res
+        .methods
+        .get("create")
+        .ok_or_else(|| GwsError::Discovery("Method 'users.drafts.create' not found".to_string()))
+}
+
+pub(super) fn build_raw_send_body(raw_message: &str, thread_id: Option<&str>, is_draft: bool) -> Value {
+    let mut message =
         serde_json::Map::from_iter([("raw".to_string(), json!(URL_SAFE.encode(raw_message)))]);
 
     if let Some(thread_id) = thread_id {
-        body.insert("threadId".to_string(), json!(thread_id));
+        message.insert("threadId".to_string(), json!(thread_id));
     }
 
-    Value::Object(body)
+    if is_draft {
+        json!({ "message": Value::Object(message) })
+    } else {
+        Value::Object(message)
+    }
 }
 
-pub(super) async fn send_raw_email(
+pub(super) async fn send_or_draft_raw_email(
     doc: &crate::discovery::RestDescription,
     matches: &ArgMatches,
     raw_message: &str,
     thread_id: Option<&str>,
     existing_token: Option<&str>,
 ) -> Result<(), GwsError> {
-    let body = build_raw_send_body(raw_message, thread_id);
+    let is_draft = matches.get_flag("draft");
+    let body = build_raw_send_body(raw_message, thread_id, is_draft);
     let body_str = body.to_string();
 
-    let send_method = resolve_send_method(doc)?;
+    let method = if is_draft {
+        resolve_draft_create_method(doc)?
+    } else {
+        resolve_send_method(doc)?
+    };
     let params = json!({ "userId": "me" });
     let params_str = params.to_string();
 
     let (token, auth_method) = match existing_token {
         Some(t) => (Some(t.to_string()), executor::AuthMethod::OAuth),
         None => {
-            let scopes: Vec<&str> = send_method.scopes.iter().map(|s| s.as_str()).collect();
+            let scopes: Vec<&str> = method.scopes.iter().map(|s| s.as_str()).collect();
             match auth::get_token(&scopes).await {
                 Ok(t) => (Some(t), executor::AuthMethod::OAuth),
                 Err(_) if matches.get_flag("dry-run") => (None, executor::AuthMethod::None),
@@ -665,7 +688,7 @@ pub(super) async fn send_raw_email(
 
     executor::execute_method(
         doc,
-        send_method,
+        method,
         Some(&params_str),
         Some(&body_str),
         token.as_deref(),
@@ -732,6 +755,12 @@ impl Helper for GmailHelper {
                     Arg::new("html")
                         .long("html")
                         .help("Treat --body as HTML content (default is plain text)")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("draft")
+                        .long("draft")
+                        .help("Save as a draft instead of sending immediately")
                         .action(ArgAction::SetTrue),
                 )
                 .arg(
@@ -838,6 +867,12 @@ TIPS:
                         .action(ArgAction::SetTrue),
                 )
                 .arg(
+                    Arg::new("draft")
+                        .long("draft")
+                        .help("Save as a draft instead of sending immediately")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
                     Arg::new("dry-run")
                         .long("dry-run")
                         .help("Show the request that would be sent without executing it")
@@ -847,6 +882,7 @@ TIPS:
                     "\
 EXAMPLES:
   gws gmail +reply --message-id 18f1a2b3c4d --body 'Thanks, got it!'
+  gws gmail +reply --message-id 18f1a2b3c4d --body 'Thanks, got it!' --draft
   gws gmail +reply --message-id 18f1a2b3c4d --body 'Looping in Carol' --cc carol@example.com
   gws gmail +reply --message-id 18f1a2b3c4d --body 'Adding Dave' --to dave@example.com
   gws gmail +reply --message-id 18f1a2b3c4d --body 'Reply' --bcc secret@example.com
@@ -914,6 +950,12 @@ TIPS:
                         .action(ArgAction::SetTrue),
                 )
                 .arg(
+                    Arg::new("draft")
+                        .long("draft")
+                        .help("Save as a draft instead of sending immediately")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
                     Arg::new("dry-run")
                         .long("dry-run")
                         .help("Show the request that would be sent without executing it")
@@ -923,6 +965,7 @@ TIPS:
                     "\
 EXAMPLES:
   gws gmail +reply-all --message-id 18f1a2b3c4d --body 'Sounds good to me!'
+  gws gmail +reply-all --message-id 18f1a2b3c4d --body 'Sounds good to me!' --draft
   gws gmail +reply-all --message-id 18f1a2b3c4d --body 'Updated' --remove bob@example.com
   gws gmail +reply-all --message-id 18f1a2b3c4d --body 'Adding Eve' --cc eve@example.com
   gws gmail +reply-all --message-id 18f1a2b3c4d --body 'Adding Dave' --to dave@example.com
@@ -987,6 +1030,12 @@ TIPS:
                         .action(ArgAction::SetTrue),
                 )
                 .arg(
+                    Arg::new("draft")
+                        .long("draft")
+                        .help("Save as a draft instead of sending immediately")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
                     Arg::new("dry-run")
                         .long("dry-run")
                         .help("Show the request that would be sent without executing it")
@@ -996,6 +1045,7 @@ TIPS:
                     "\
 EXAMPLES:
   gws gmail +forward --message-id 18f1a2b3c4d --to dave@example.com
+  gws gmail +forward --message-id 18f1a2b3c4d --to dave@example.com --draft
   gws gmail +forward --message-id 18f1a2b3c4d --to dave@example.com --body 'FYI see below'
   gws gmail +forward --message-id 18f1a2b3c4d --to dave@example.com --cc eve@example.com
   gws gmail +forward --message-id 18f1a2b3c4d --to dave@example.com --bcc secret@example.com
