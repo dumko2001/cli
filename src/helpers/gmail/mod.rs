@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn test_build_raw_send_body_with_thread_id() {
-        let body = build_raw_send_body("raw message", Some("thread-123"));
+        let body = build_raw_send_body("raw message", Some("thread-123"), false);
 
         assert_eq!(body["raw"], URL_SAFE.encode("raw message"));
         assert_eq!(body["threadId"], "thread-123");
@@ -1218,7 +1218,7 @@ mod tests {
 
     #[test]
     fn test_build_raw_send_body_without_thread_id() {
-        let body = build_raw_send_body("raw message", None);
+        let body = build_raw_send_body("raw message", None, false);
 
         assert_eq!(body["raw"], URL_SAFE.encode("raw message"));
         assert!(body.get("threadId").is_none());
