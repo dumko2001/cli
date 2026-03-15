@@ -227,6 +227,15 @@ async fn run() -> Result<(), GwsError> {
         .flatten()
         .map(|s| s.as_str());
 
+    let draft_only = matches.get_flag("draft-only") || std::env::var("GOOGLE_WORKSPACE_GMAIL_DRAFT_ONLY").map(|v| v == "true" || v == "1").unwrap_or(false);
+    if draft_only {
+        if let Some(ref id) = method.id {
+            if id == "gmail.users.messages.send" || id == "gmail.users.drafts.send" {
+                return Err(GwsError::Validation("Gmail draft-only mode is active. Sending mail is blocked.".to_string()));
+            }
+        }
+    }
+
     let dry_run = matched_args.get_flag("dry-run");
 
     // Build pagination config from flags

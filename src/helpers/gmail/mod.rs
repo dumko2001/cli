@@ -657,6 +657,10 @@ pub(super) async fn send_or_draft_raw_email(
     existing_token: Option<&str>,
 ) -> Result<(), GwsError> {
     let is_draft = matches.get_flag("draft");
+    let draft_only = matches.get_flag("draft-only") || std::env::var("GOOGLE_WORKSPACE_GMAIL_DRAFT_ONLY").map(|v| v == "true" || v == "1").unwrap_or(false);
+    if draft_only && !is_draft {
+        return Err(GwsError::Validation("Gmail draft-only mode is active. Sending mail is blocked.".to_string()));
+    }
     let body = build_raw_send_body(raw_message, thread_id, is_draft);
     let body_str = body.to_string();
 
