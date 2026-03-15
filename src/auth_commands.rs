@@ -133,6 +133,7 @@ pub async fn handle_auth_command(args: &[String]) -> Result<(), GwsError> {
     const USAGE: &str = concat!(
         "Usage: gws auth <login|setup|status|export|logout> [options]\n\n",
         "  login    Authenticate via OAuth2 (opens browser)\n",
+        "           --account <name> Account alias to save (e.g. 'work', 'personal')\n",
         "           --readonly       Request read-only scopes\n",
         "           --full           Request all scopes incl. pubsub + cloud-platform\n",
         "                            (may trigger restricted_client for unverified apps)\n",
@@ -143,25 +144,51 @@ pub async fn handle_auth_command(args: &[String]) -> Result<(), GwsError> {
         "           --project        Use a specific GCP project\n",
         "           --login          Run `gws auth login` after successful setup\n",
         "  status   Show current authentication state\n",
+        "           --account <name> Account to check\n",
         "  export   Print decrypted credentials to stdout\n",
-        "  logout   Clear saved credentials and token cache",
+        "           --account <name> Account to export\n",
+        "  logout   Clear saved credentials and token cache\n",
+        "           --account <name> Account to log out",
     );
 
-    // Honour --help / -h before treating the first arg as a subcommand.
-    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+    // Extract --account from args
+    let mut account: Option<String> = None;
+    let mut filtered_args: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for i in 0..args.len() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if (args[i] == "--account" || args[i] == "-A") && i + 1 < args.len() {
+            account = Some(args[i + 1].clone());
+            skip_next = true;
+            continue;
+        } else if args[i].starts_with("--account=") {
+            account = Some(args[i]["--account=".len()..].to_string());
+            continue;
+        }
+        filtered_args.push(args[i].clone());
+    }
+
+    if filtered_args.is_empty() {
         println!("{USAGE}");
         return Ok(());
     }
 
-    match args[0].as_str() {
-        "login" => run_login(&args[1..]).await,
-        "setup" => crate::setup::run_setup(&args[1..]).await,
-        "status" => handle_status().await,
-        "export" => {
-            let unmasked = args.len() > 1 && args[1] == "--unmasked";
-            handle_export(unmasked).await
+    match filtered_args[0].as_str() {
+        "--help" | "-h" | "help" => {
+            println!("{USAGE}");
+            Ok(())
         }
-        "logout" => handle_logout(),
+        "login" => run_login(&filtered_args[1..], account.as_deref()).await,
+        "setup" => crate::setup::run_setup(&filtered_args[1..]).await,
+        "status" => handle_status(account.as_deref()).await,
+        "export" => {
+            let unmasked = filtered_args.len() > 1 && filtered_args[1] == "--unmasked";
+            handle_export(unmasked, account.as_deref()).await
+        }
+        "logout" => handle_logout(account.as_deref()),
         other => Err(GwsError::Validation(format!(
             "Unknown auth subcommand: '{other}'. Use: login, setup, status, export, logout"
         ))),
@@ -171,8 +198,8 @@ pub async fn handle_auth_command(args: &[String]) -> Result<(), GwsError> {
 /// Run the `auth login` flow.
 ///
 /// Exposed for internal orchestration (e.g. `auth setup --login`).
-pub async fn run_login(args: &[String]) -> Result<(), GwsError> {
-    handle_login(args).await
+pub async fn run_login(args: &[String], account: Option<&str>) -> Result<(), GwsError> {
+    handle_login(args, account).await
 }
 /// Custom delegate that prints the OAuth URL on its own line for easy copying.
 /// Optionally includes `login_hint` in the URL for account pre-selection.
@@ -210,7 +237,7 @@ impl yup_oauth2::authenticator_delegate::InstalledFlowDelegate for CliFlowDelega
     }
 }
 
-async fn handle_login(args: &[String]) -> Result<(), GwsError> {
+async fn handle_login(args: &[String], account: Option<&str>) -> Result<(), GwsError> {
     // Extract -s/--services from args
     let mut services_filter: Option<HashSet<String>> = None;
     let mut filtered_args: Vec<String> = Vec::new();
@@ -348,7 +375,7 @@ async fn handle_login(args: &[String]) -> Result<(), GwsError> {
         let actual_email = fetch_userinfo_email(access_token).await;
 
         // Save encrypted credentials
-        let enc_path = credential_store::save_encrypted(&creds_str)
+        let enc_path = credential_store::save_encrypted(&creds_str, account)
             .map_err(|e| GwsError::Auth(format!("Failed to encrypt credentials: {e}")))?;
 
         // Clean up temp file
@@ -358,6 +385,7 @@ async fn handle_login(args: &[String]) -> Result<(), GwsError> {
             "status": "success",
             "message": "Authentication successful. Encrypted credentials saved.",
             "account": actual_email.as_deref().unwrap_or("(unknown)"),
+            "alias": account.unwrap_or("(none)"),
             "credentials_file": enc_path.display().to_string(),
             "encryption": "AES-256-GCM (key in OS keyring or local `.encryption_key`; set GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file for headless)",
             "scopes": scopes,
@@ -397,15 +425,14 @@ async fn fetch_userinfo_email(access_token: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-async fn handle_export(unmasked: bool) -> Result<(), GwsError> {
-    let enc_path = credential_store::encrypted_credentials_path();
+async fn handle_export(unmasked: bool, account: Option<&str>) -> Result<(), GwsError> {
+    let enc_path = credential_store::encrypted_credentials_path(account);
     if !enc_path.exists() {
         return Err(GwsError::Auth(
             "No encrypted credentials found. Run 'gws auth login' first.".to_string(),
         ));
     }
-
-    match credential_store::load_encrypted() {
+    match credential_store::load_encrypted(account) {
         Ok(contents) => {
             if unmasked {
                 println!("{contents}");
@@ -923,9 +950,9 @@ fn run_simple_scope_picker(services_filter: Option<&HashSet<String>>) -> Option<
     }
 }
 
-async fn handle_status() -> Result<(), GwsError> {
+async fn handle_status(account: Option<&str>) -> Result<(), GwsError> {
     let plain_path = plain_credentials_path();
-    let enc_path = credential_store::encrypted_credentials_path();
+    let enc_path = credential_store::encrypted_credentials_path(None);
     let token_cache = token_cache_path();
 
     let has_encrypted = enc_path.exists();
@@ -1013,7 +1040,7 @@ async fn handle_status() -> Result<(), GwsError> {
     // Skip real credential/network access in test builds
     if !cfg!(test) {
         if has_encrypted {
-            match credential_store::load_encrypted() {
+            match credential_store::load_encrypted(None) {
                 Ok(contents) => {
                     if let Ok(creds) = serde_json::from_str::<serde_json::Value>(&contents) {
                         if let Some(client_id) = creds.get("client_id").and_then(|v| v.as_str()) {
@@ -1070,10 +1097,13 @@ async fn handle_status() -> Result<(), GwsError> {
     // If we have credentials, try to get live info (user, scopes, APIs)
     // Skip all network calls and subprocess spawning in test builds
     if !cfg!(test) {
-        let creds_json_str = if has_encrypted {
-            credential_store::load_encrypted().ok()
-        } else if has_plain {
-            tokio::fs::read_to_string(&plain_path).await.ok()
+        let enc_path = credential_store::encrypted_credentials_path(account);
+        let default_path = config_dir().join("credentials.json");
+
+        let creds_json_str = if enc_path.exists() {
+            credential_store::load_encrypted(account).ok()
+        } else if default_path.exists() {
+            tokio::fs::read_to_string(&default_path).await.ok()
         } else {
             None
         };
@@ -1174,11 +1204,19 @@ async fn handle_status() -> Result<(), GwsError> {
     Ok(())
 }
 
-fn handle_logout() -> Result<(), GwsError> {
-    let plain_path = plain_credentials_path();
-    let enc_path = credential_store::encrypted_credentials_path();
-    let token_cache = token_cache_path();
-    let sa_token_cache = config_dir().join("sa_token_cache.json");
+fn handle_logout(account: Option<&str>) -> Result<(), GwsError> {
+    let plain_path = plain_credentials_path(); // This path is not account-specific
+    let enc_path = credential_store::encrypted_credentials_path(account);
+    let token_cache = if let Some(acc) = account {
+        config_dir().join(format!("token_cache.{acc}.json"))
+    } else {
+        config_dir().join("token_cache.json")
+    };
+    let sa_token_cache = if let Some(acc) = account {
+        config_dir().join(format!("sa_token_cache.{acc}.json"))
+    } else {
+        config_dir().join("sa_token_cache.json")
+    };
 
     let mut removed = Vec::new();
 

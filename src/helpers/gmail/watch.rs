@@ -16,16 +16,17 @@ pub(super) async fn handle_watch(
     }
 
     let client = crate::client::build_client()?;
-    let gmail_token_provider = auth::token_provider(&[GMAIL_SCOPE]);
-    let pubsub_token_provider = auth::token_provider(&[PUBSUB_SCOPE]);
+    let account = matches.get_one::<String>("account");
+    let gmail_token_provider = auth::token_provider(&[GMAIL_SCOPE], account.cloned());
+    let pubsub_token_provider = auth::token_provider(&[PUBSUB_SCOPE], account.cloned());
 
     // Get tokens
-    let gmail_token = auth::get_token(&[GMAIL_SCOPE])
+    let gmail_token = auth::get_token(&[GMAIL_SCOPE], account.map(|s| s.as_str()))
         .await
-        .context("Failed to get Gmail token")?;
-    let pubsub_token = auth::get_token(&[PUBSUB_SCOPE])
+        .map_err(|e| GwsError::Auth(format!("Gmail auth failed: {e}")))?;
+    let pubsub_token = auth::get_token(&[PUBSUB_SCOPE], account.map(|s| s.as_str()))
         .await
-        .context("Failed to get Pub/Sub token")?;
+        .map_err(|e| GwsError::Auth(format!("Pub/Sub auth failed: {e}")))?;
 
     let (pubsub_subscription, topic_name, created_resources) = if let Some(ref sub_name) =
         config.subscription
@@ -438,7 +439,7 @@ async fn fetch_and_output_messages(
                 // Apply sanitization if configured
                 if let Some(ref template) = sanitize_config.template {
                     let text_to_check = serde_json::to_string(&full_msg).unwrap_or_default();
-                    match crate::helpers::modelarmor::sanitize_text(template, &text_to_check).await
+                    match crate::helpers::modelarmor::sanitize_text(template, &text_to_check, None).await
                     {
                         Ok(result) => {
                             if let Some(sanitized_msg) = apply_sanitization_result(
